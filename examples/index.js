@@ -3,9 +3,12 @@ const { ipcRenderer } = require("electron");
 const liquidGlass = require("../dist/index").default;
 
 let viewId = null;
+let controlsSubviewId = null;
+let controlsObserver = null;
 
-ipcRenderer.on("glass-ready", (_event, { viewId: id }) => {
+ipcRenderer.on("glass-ready", async (_event, { viewId: id }) => {
   viewId = id;
+  await ensureControlsSubview();
 });
 
 function send(type, value) {
@@ -27,7 +30,53 @@ function buildButtons(containerId, type, values) {
     container.appendChild(btn);
   });
 }
-console.log(liquidGlass);
+
+function measureElementFrame(element) {
+  const rect = element.getBoundingClientRect();
+  return {
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+async function ensureControlsSubview() {
+  const controls = document.getElementById("controls");
+  if (!controls || typeof ipcRenderer.invoke !== "function") return;
+
+  const frame = measureElementFrame(controls);
+  const id = await ipcRenderer.invoke("glass-add-subview", {
+    frame,
+    options: {
+      cornerRadius: 18,
+      tintColor: "#20000010",
+    },
+  });
+
+  if (typeof id !== "number" || id < 0) return;
+  controlsSubviewId = id;
+
+  const update = () => {
+    if (controlsSubviewId == null) return;
+    const nextFrame = measureElementFrame(controls);
+    ipcRenderer.send("glass-update-frame", {
+      id: controlsSubviewId,
+      frame: nextFrame,
+    });
+  };
+
+  update();
+
+  if (typeof ResizeObserver !== "undefined") {
+    controlsObserver?.disconnect();
+    controlsObserver = new ResizeObserver(() => update());
+    controlsObserver.observe(controls);
+  }
+
+  window.addEventListener("resize", update, { passive: true });
+  window.addEventListener("scroll", update, { passive: true });
+}
 
 // Only expose production-safe settings
 buildButtons(

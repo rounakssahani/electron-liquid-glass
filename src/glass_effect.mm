@@ -9,7 +9,13 @@
 #import <AppKit/AppKit.h>
 
 // Simple registry so JS can still address a view by numeric id.
-static std::map<int, NSView *> g_glassViews;
+struct GlassViewEntry {
+  NSView *glass;
+  NSView *background;
+  NSView *container;
+};
+
+static std::map<int, GlassViewEntry> g_glassViews;
 static int g_nextViewId = 0;
 
 // Keys for objc-associated views on a container
@@ -40,6 +46,79 @@ static NSColor* ColorFromHexNSString(NSString* hex)
     a =  (rgba & 0x000000FF)        / 255.0;
   }
   return [NSColor colorWithRed:r green:g blue:b alpha:a];
+}
+
+#pragma mark - Registry Helpers
+
+static void EraseEntryForGlass(NSView *glass) {
+  if (!glass) return;
+  for (auto it = g_glassViews.begin(); it != g_glassViews.end(); ++it) {
+    if (it->second.glass == glass) {
+      g_glassViews.erase(it);
+      return;
+    }
+  }
+}
+
+static void RegisterGlassView(int viewId, NSView *container, NSView *glass, NSView *background) {
+  GlassViewEntry entry;
+  entry.glass = glass;
+  entry.background = background;
+  entry.container = container;
+  g_glassViews[viewId] = entry;
+}
+
+static GlassViewEntry *LookupEntry(int viewId) {
+  auto it = g_glassViews.find(viewId);
+  if (it == g_glassViews.end()) return nullptr;
+  return &it->second;
+}
+
+#pragma mark - View Helpers
+
+static NSView *CreateGlassView(NSRect frame, bool opaque, NSBox **outBackground, NSAutoresizingMaskOptions mask) {
+  if (outBackground) *outBackground = nil;
+
+  NSView *glass = nil;
+  Class glassCls = NSClassFromString(@"NSGlassEffectView");
+  if (glassCls) {
+    glass = [[glassCls alloc] initWithFrame:frame];
+
+    if (opaque && outBackground) {
+      NSBox *backgroundView = [[NSBox alloc] initWithFrame:frame];
+      backgroundView.autoresizingMask = mask;
+      backgroundView.boxType = NSBoxCustom;
+      backgroundView.borderType = NSNoBorder;
+      backgroundView.fillColor = [NSColor windowBackgroundColor];
+      backgroundView.wantsLayer = YES;
+      *outBackground = backgroundView;
+    }
+  } else {
+    NSVisualEffectView *visual = [[NSVisualEffectView alloc] initWithFrame:frame];
+    visual.autoresizingMask = mask;
+    visual.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    visual.material = NSVisualEffectMaterialUnderWindowBackground;
+    visual.state = NSVisualEffectStateActive;
+    glass = visual;
+
+    if (opaque && outBackground) {
+      NSBox *backgroundView = [[NSBox alloc] initWithFrame:frame];
+      backgroundView.autoresizingMask = mask;
+      backgroundView.boxType = NSBoxCustom;
+      backgroundView.borderType = NSNoBorder;
+      backgroundView.fillColor = [NSColor windowBackgroundColor];
+      backgroundView.wantsLayer = YES;
+      *outBackground = backgroundView;
+    }
+  }
+
+  glass.autoresizingMask = mask;
+  glass.ignoresMouseEvents = YES;
+  if (outBackground && *outBackground) {
+    NSView *background = *outBackground;
+    background.ignoresMouseEvents = YES;
+  }
+  return glass;
 }
 
 #define RUN_ON_MAIN(block)                                  \
@@ -77,59 +156,26 @@ extern "C" int AddGlassEffectView(unsigned char *buffer, bool opaque) {
 
     // Remove previous glass and background views (if any)
     NSView *oldGlass = objc_getAssociatedObject(container, kGlassEffectKey);
-    if (oldGlass) [oldGlass removeFromSuperview];
-    
+    if (oldGlass) {
+      [oldGlass removeFromSuperview];
+      EraseEntryForGlass(oldGlass);
+    }
+
     NSView *oldBackground = objc_getAssociatedObject(container, kBackgroundViewKey);
     if (oldBackground) [oldBackground removeFromSuperview];
 
     NSRect bounds = container.bounds;
 
     NSBox *backgroundView = nil;
-    
+    NSView *glass = CreateGlassView(bounds, opaque, &backgroundView, NSViewWidthSizable | NSViewHeightSizable);
+    if (!glass) return;
 
-    NSView *glass = nil;
-    Class glassCls = NSClassFromString(@"NSGlassEffectView");
-    if (glassCls) {
-      /**
-      * GLASS VIEW
-      */
-      glass = [[glassCls alloc] initWithFrame:bounds];
-
-      if (opaque) {
-        // Create a background view behind the glass view using NSBox for proper background color
-        backgroundView = [[NSBox alloc] initWithFrame:bounds];
-        backgroundView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        backgroundView.boxType = NSBoxCustom;
-        backgroundView.borderType = NSNoBorder;
-        backgroundView.fillColor = [NSColor windowBackgroundColor];
-        backgroundView.wantsLayer = YES;
-        
-        
-        // Add the background view first (bottom layer)
-        [container addSubview:backgroundView positioned:NSWindowBelow relativeTo:nil];
-      }
-    } else {
-      /**
-      * FALLBACK VISUAL EFFECT VIEW
-      */
-      NSVisualEffectView *visual = [[NSVisualEffectView alloc] initWithFrame:bounds];
-      visual.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-      visual.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-      visual.material = NSVisualEffectMaterialUnderWindowBackground;
-      visual.state = NSVisualEffectStateActive;
-      glass = visual;
+    if (backgroundView) {
+      [container addSubview:backgroundView positioned:NSWindowBelow relativeTo:nil];
     }
 
-    // Ensure autoresize if we created a private glass view too
-    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [container addSubview:glass positioned:(backgroundView ? NSWindowAbove : NSWindowBelow) relativeTo:backgroundView];
 
-    // Add the glass view (positioned relative to background view if opaque, or below everything if not)
-    if (opaque && backgroundView) {
-      [container addSubview:glass positioned:NSWindowAbove relativeTo:backgroundView];
-    } else {
-      [container addSubview:glass positioned:NSWindowBelow relativeTo:nil];
-    }
-    
     // Associate views with the container for cleanup
     objc_setAssociatedObject(container, kGlassEffectKey, glass, OBJC_ASSOCIATION_RETAIN);
     if (backgroundView) {
@@ -138,22 +184,79 @@ extern "C" int AddGlassEffectView(unsigned char *buffer, bool opaque) {
       objc_setAssociatedObject(container, kBackgroundViewKey, nil, OBJC_ASSOCIATION_ASSIGN);
     }
 
- 
-
     int id = g_nextViewId++;
-    g_glassViews[id] = glass;
+    RegisterGlassView(id, container, glass, backgroundView);
     resultId = id;
   });
 
   return resultId;
 }
 
+extern "C" int AddGlassEffectSubview(unsigned char *buffer, double x, double y, double width, double height, bool opaque) {
+  if (!buffer) {
+    return -1;
+  }
+
+  __block int resultId = -1;
+
+  RUN_ON_MAIN(^{
+    NSView *rootView = *reinterpret_cast<NSView **>(buffer);
+    if (!rootView) return;
+
+    NSView *container = rootView;
+    NSRect bounds = container.bounds;
+
+    CGFloat originY = bounds.size.height - (y + height);
+    NSRect frame = NSMakeRect(x, originY, width, height);
+
+    NSBox *backgroundView = nil;
+    NSView *glass = CreateGlassView(frame, opaque, &backgroundView, NSViewNotSizable);
+    if (!glass) return;
+
+    if (backgroundView) {
+      [container addSubview:backgroundView positioned:NSWindowBelow relativeTo:nil];
+      [container addSubview:glass positioned:NSWindowAbove relativeTo:backgroundView];
+    } else {
+      [container addSubview:glass positioned:NSWindowBelow relativeTo:nil];
+    }
+
+    int id = g_nextViewId++;
+    RegisterGlassView(id, container, glass, backgroundView);
+    resultId = id;
+  });
+
+  return resultId;
+}
+
+extern "C" void SetGlassViewFrame(int viewId, double x, double y, double width, double height) {
+  RUN_ON_MAIN(^{
+    GlassViewEntry *entry = LookupEntry(viewId);
+    if (!entry) return;
+
+    NSView *glass = entry->glass;
+    if (!glass) return;
+
+    NSView *container = entry->container ? entry->container : glass.superview;
+    if (!container) return;
+
+    NSRect bounds = container.bounds;
+    CGFloat originY = bounds.size.height - (y + height);
+    NSRect frame = NSMakeRect(x, originY, width, height);
+
+    [glass setFrame:frame];
+    if (entry->background) {
+      [entry->background setFrame:frame];
+    }
+  });
+}
+
 // Configure glass view by id
 extern "C" void ConfigureGlassView(int viewId, double cornerRadius, const char* tintHex) {
   RUN_ON_MAIN(^{
-    auto it = g_glassViews.find(viewId);
-    if (it == g_glassViews.end()) return;
-    NSView* glass = it->second;
+    GlassViewEntry *entry = LookupEntry(viewId);
+    if (!entry) return;
+    NSView* glass = entry->glass;
+    if (!glass) return;
 
     // Corner radius via CALayer
     glass.wantsLayer = YES;
@@ -161,8 +264,7 @@ extern "C" void ConfigureGlassView(int viewId, double cornerRadius, const char* 
     glass.layer.masksToBounds = YES;
 
     // corner radius for the background view
-    NSView* container = glass.superview;
-    NSView* backgroundView = objc_getAssociatedObject(container, kBackgroundViewKey);
+    NSView* backgroundView = entry->background;
     if (backgroundView) {
       backgroundView.wantsLayer = YES;
       backgroundView.layer.cornerRadius = cornerRadius;
@@ -224,9 +326,10 @@ static SEL ResolveSetter(id obj, const char* cKey) {
 extern "C" void SetGlassViewIntProperty(int viewId, const char* key, long long value) {
 #ifdef PLATFORM_OSX
   RUN_ON_MAIN(^{
-    auto it = g_glassViews.find(viewId);
-    if (it == g_glassViews.end()) return;
-    NSView* glass = it->second;
+    GlassViewEntry *entry = LookupEntry(viewId);
+    if (!entry) return;
+    NSView* glass = entry->glass;
+    if (!glass) return;
 
     SEL sel = ResolveSetter(glass, key);
     if (!sel) return;
@@ -240,9 +343,10 @@ extern "C" void SetGlassViewIntProperty(int viewId, const char* key, long long v
 extern "C" void SetGlassViewStringProperty(int viewId, const char* key, const char* value) {
 #ifdef PLATFORM_OSX
   RUN_ON_MAIN(^{
-    auto it = g_glassViews.find(viewId);
-    if (it == g_glassViews.end()) return;
-    NSView* glass = it->second;
+    GlassViewEntry *entry = LookupEntry(viewId);
+    if (!entry) return;
+    NSView* glass = entry->glass;
+    if (!glass) return;
 
     SEL sel = ResolveSetter(glass, key);
     if (!sel) return;

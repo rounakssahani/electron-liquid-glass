@@ -6,6 +6,20 @@ import { fileURLToPath } from "node:url";
 let mainWindow: BrowserWindow;
 
 let viewId: number | null = null;
+let controlsGlassId: number | null = null;
+
+type GlassFrame = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+type GlassSubviewOptions = {
+  cornerRadius?: number;
+  tintColor?: string;
+  opaque?: boolean;
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -49,6 +63,46 @@ app.whenReady().then(() => {
     }
   });
 });
+
+ipcMain.handle(
+  "glass-add-subview",
+  (_event, payload: { frame: GlassFrame; options?: GlassSubviewOptions }) => {
+    if (!myAddon) {
+      console.error("liquidGlass addon not available");
+      return -1;
+    }
+
+    try {
+      const { frame, options } = payload ?? {};
+      if (!frame) {
+        throw new Error("Missing frame for glass subview");
+      }
+
+      controlsGlassId = myAddon.addSubview(
+        mainWindow.getNativeWindowHandle(),
+        frame,
+        options ?? {}
+      );
+
+      return controlsGlassId;
+    } catch (err) {
+      console.error("addSubview failed:", err);
+      return -1;
+    }
+  }
+);
+
+ipcMain.on(
+  "glass-update-frame",
+  (_event, { id, frame }: { id: number; frame: GlassFrame }) => {
+    if (typeof id !== "number" || !frame || !myAddon) return;
+    try {
+      myAddon.setViewFrame(id, frame);
+    } catch (err) {
+      console.error("setViewFrame failed", err);
+    }
+  }
+);
 
 // Listen for renderer tweaks
 ipcMain.on("glass-set", (_event, { type, value }) => {
