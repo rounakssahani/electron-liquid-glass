@@ -103,6 +103,15 @@ const options: GlassOptions = {
 };
 
 liquidGlass.addView(window.getNativeWindowHandle(), options);
+
+// Create a 320x200 glass panel anchored 48px from the top-left corner
+const frame = { x: 24, y: 48, width: 320, height: 200 };
+const subviewId = liquidGlass.addSubview(window.getNativeWindowHandle(), frame, {
+  cornerRadius: 20,
+});
+
+// Later, update the region when your React component resizes
+liquidGlass.setViewFrame(subviewId, { ...frame, width: 360 });
 ```
 
 ## 📚 API Reference
@@ -127,6 +136,38 @@ interface GlassOptions {
   opaque?: boolean; // Add opaque background behind glass (default: false)
 }
 ```
+
+### `GlassFrame`
+
+```typescript
+interface GlassFrame {
+  x: number; // Distance from the left edge of the window (CSS pixels)
+  y: number; // Distance from the top edge of the window (CSS pixels)
+  width: number; // Width of the region (CSS pixels)
+  height: number; // Height of the region (CSS pixels)
+}
+```
+
+### `liquidGlass.addSubview(handle, frame, options?)`
+
+Creates a native glass subview constrained to the supplied rectangle. Perfect for React components that need a native glass background without covering the entire window.
+
+**Parameters:**
+
+- `handle: Buffer` – BrowserWindow handle from `getNativeWindowHandle()`
+- `frame: GlassFrame` – Rectangle (in CSS pixels) relative to the window's top-left corner
+- `options?: GlassOptions` – Optional configuration applied to the subview
+
+**Returns:** `number` – View ID for future updates, `-1` if not supported
+
+### `liquidGlass.setViewFrame(id, frame)`
+
+Updates the bounds of a previously created glass view or subview. Useful when UI layout changes.
+
+**Parameters:**
+
+- `id: number` – View identifier returned by `addView`/`addSubview`
+- `frame: GlassFrame` – Updated rectangle (CSS pixels)
 
 ---
 

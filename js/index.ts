@@ -12,11 +12,37 @@ export interface GlassOptions {
   opaque?: boolean;
 }
 
+export interface GlassFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type GlassSubviewOptions = GlassOptions;
+
 export interface LiquidGlassNative {
   addView(handle: Buffer, options: GlassOptions): number;
+  addSubview(handle: Buffer, frame: GlassFrame, options: GlassOptions): number;
   setVariant(id: number, variant: GlassMaterialVariant): void;
   setScrimState(id: number, scrim: number): void;
   setSubduedState(id: number, subdued: number): void;
+  setFrame(id: number, frame: GlassFrame): void;
+}
+
+const FRAME_KEYS: (keyof GlassFrame)[] = ["x", "y", "width", "height"];
+
+function assertGlassFrame(frame: GlassFrame): asserts frame is GlassFrame {
+  if (!frame || typeof frame !== "object") {
+    throw new Error("[liquidGlass] frame must be an object with x, y, width and height");
+  }
+
+  FRAME_KEYS.forEach((key) => {
+    const value = frame[key];
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error(`[liquidGlass] frame.${key} must be a finite number`);
+    }
+  });
 }
 
 // Create a nice JavaScript wrapper
@@ -87,6 +113,31 @@ class LiquidGlass extends EventEmitter {
     }
 
     return this._addon.addView(handle, options);
+  }
+
+  addSubview(
+    handle: Buffer,
+    frame: GlassFrame,
+    options: GlassSubviewOptions = {}
+  ): number {
+    if (!Buffer.isBuffer(handle)) {
+      throw new Error("[liquidGlass.addSubview] handle must be a Buffer");
+    }
+
+    assertGlassFrame(frame);
+
+    if (!this._addon || typeof this._addon.addSubview !== "function") {
+      return -1;
+    }
+
+    return this._addon.addSubview(handle, frame, options);
+  }
+
+  setViewFrame(id: number, frame: GlassFrame): void {
+    if (!this._addon || typeof this._addon.setFrame !== "function") return;
+
+    assertGlassFrame(frame);
+    this._addon.setFrame(id, frame);
   }
 
   private setVariant(id: number, variant: GlassMaterialVariant): void {
